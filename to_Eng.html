@@ -1482,9 +1482,12 @@ const ENGINE = {
     saveClaudeKey() { this.persistKey('claude'); },
     // v20: Call Claude API for multi-cycle polish (batch mode)
     // v20.1: Merged user-abort signal + 120s timeout, with larger output budget
-    getClaudeMaxTokens(userContent) {
+    getClaudeMaxTokens(userContent, model) {
         const text = typeof userContent === 'string' ? userContent : JSON.stringify(userContent || '');
-        const estOutput = Math.ceil(text.length / 1.5) * 2;
+        // Sonnet 5.5 tokenizes the same text into ~30% more tokens than 4.6.
+        // Retain the existing 64K ceiling; reject truncated output before parsing.
+        const tokenScale = model === 'claude-sonnet-5-5' ? 1.3 : 1;
+        const estOutput = Math.ceil(Math.ceil(text.length / 1.5) * 2 * tokenScale);
         return Math.min(64000, Math.max(16384, estOutput));
     },
     async callClaudeAPIBatch(apiKey, model, systemPrompt, userContent, retryCount = 0) {
@@ -1509,7 +1512,12 @@ const ENGINE = {
                 },
                 body: JSON.stringify({
                     model: model,
-                    max_tokens: this.getClaudeMaxTokens(userContent),
+                    max_tokens: this.getClaudeMaxTokens(userContent, model),
+                    // No tools: between_tools keeps responses text-only, without up-front thinking.
+                    ...(model === 'claude-sonnet-5-5' ? {
+                        thinking: { type: 'between_tools' },
+                        output_config: { effort: 'medium' }
+                    } : {}),
                     system: systemPrompt,
                     messages: [{ role: 'user', content: userContent }]
                 }),
@@ -1525,7 +1533,14 @@ const ENGINE = {
                 throw new Error(`Claude API ${res.status}: ${err.slice(0, 200)}`);
             }
             const data = await res.json();
-            return data.content?.[0]?.text || null;
+            if (data.stop_reason === 'refusal') {
+                throw new Error('Claude refused this request; review the source and prompt.');
+            }
+            if (data.stop_reason === 'max_tokens' || data.stop_reason === 'model_context_window_exceeded') {
+                throw new Error('Claude output was incomplete; reduce the batch size before retrying.');
+            }
+            return data.content?.filter(block => block.type === 'text')
+                .map(block => block.text).join('') || null;
         } catch (err) {
             if (err.name === 'AbortError') {
                 if (timedOut && retryCount < maxRetries && !this.stopRequested) {
@@ -3464,7 +3479,7 @@ JSON 陣列：[{"id": 段落編號, "original": "含標籤原文", "current": "�
         
         if (apiType === 'claude') {
             apiKey = document.getElementById('claudeApiKey')?.value?.trim();
-            polishModel = document.getElementById('claudeModel')?.value || 'claude-sonnet-4-6';
+            polishModel = document.getElementById('claudeModel')?.value || 'claude-sonnet-5-5';
             if (!apiKey) { alert('Enter your Claude API key first.'); return; }
             this.saveClaudeKey(); // v20.6: persist at run entry (symmetry with translate path saveKey)
         } else {
