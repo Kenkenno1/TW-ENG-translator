@@ -7,6 +7,8 @@
   "copy": [
     "icon-180.svg",
     "icon-180.png",
-    "en_icon.png"
+    "en_icon.png",
+    "icon-tw-eng-translator-180.png",
+    "icon-tw-eng-translator-192.png"
   ]
 }
